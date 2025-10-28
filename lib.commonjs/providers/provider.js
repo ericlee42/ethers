@@ -125,6 +125,9 @@ function copyRequest(req) {
     if ("blobVersionedHashes" in req && req.blobVersionedHashes) {
         result.blobVersionedHashes = req.blobVersionedHashes.slice();
     }
+    if ("blobVersion" in req && req.blobVersion != null) {
+        result.blobVersion = req.blobVersion;
+    }
     if ("kzg" in req) {
         result.kzg = req.kzg;
     }

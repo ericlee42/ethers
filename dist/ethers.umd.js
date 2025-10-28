@@ -8587,7 +8587,13 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
             }
             assertArgument(false, "unsupported KZG library", "kzg", kzg);
         };
-        return { blobToKzgCommitment, computeBlobKzgProof };
+        const computeCellsAndKzgProofs = (blob) => {
+            if ("computeCellsAndKzgProofs" in kzg && typeof kzg.computeCellsAndKzgProofs === "function") {
+                return kzg.computeCellsAndKzgProofs(blob);
+            }
+            assertArgument(false, "unsupported KZG library", "kzg", kzg);
+        };
+        return { blobToKzgCommitment, computeBlobKzgProof, computeCellsAndKzgProofs };
     }
     function getVersionedHash(version, hash) {
         let versioned = version.toString(16);
@@ -8883,21 +8889,23 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
         let fields = decodeRlp(getBytes(data).slice(1));
         let typeName = "3";
         let blobs = null;
+        let blobVersion = null;
         // Parse the network format
-        if (fields.length === 4 && Array.isArray(fields[0])) {
+        if ((fields.length === 4 || fields.length === 5) && Array.isArray(fields[0])) {
             typeName = "3 (network format)";
-            const fBlobs = fields[1], fCommits = fields[2], fProofs = fields[3];
-            assertArgument(Array.isArray(fBlobs), "invalid network format: blobs not an array", "fields[1]", fBlobs);
-            assertArgument(Array.isArray(fCommits), "invalid network format: commitments not an array", "fields[2]", fCommits);
-            assertArgument(Array.isArray(fProofs), "invalid network format: proofs not an array", "fields[3]", fProofs);
-            assertArgument(fBlobs.length === fCommits.length, "invalid network format: blobs/commitments length mismatch", "fields", fields);
-            assertArgument(fBlobs.length === fProofs.length, "invalid network format: blobs/proofs length mismatch", "fields", fields);
+            blobVersion = fields.length === 5 ? handleNumber(fields[1], "blobVersion") : null;
+            const fBlobs = fields.length === 5 ? fields[2] : fields[1], fCommits = fields.length === 5 ? fields[3] : fields[2], fProofs = fields.length === 5 ? fields[4] : fields[3];
+            assertArgument(blobVersion === null || blobVersion === 1, "invalid network format: unsupported blobVersion", "fields[1]", blobVersion);
+            assertArgument(Array.isArray(fBlobs), "invalid network format: blobs not an array", fields.length === 5 ? "fields[2]" : "fields[1]", fBlobs);
+            assertArgument(Array.isArray(fCommits), "invalid network format: commitments not an array", fields.length === 5 ? "fields[3]" : "fields[2]", fCommits);
+            assertArgument(Array.isArray(fProofs), "invalid network format: proofs not an array", fields.length === 5 ? "fields[4]" : "fields[3]", fProofs);
+            assertArgument((blobVersion === null && fBlobs.length === fProofs.length) || (blobVersion === 1 && fBlobs.length * 128 === fProofs.length), "invalid network format: blobs/proofs length mismatch", "fields", fields);
             blobs = [];
-            for (let i = 0; i < fields[1].length; i++) {
+            for (let i = 0; i < fBlobs.length; i++) {
                 blobs.push({
                     data: fBlobs[i],
                     commitment: fCommits[i],
-                    proof: fProofs[i],
+                    proof: blobVersion === null ? fProofs[i] : fProofs.slice(i * 128, (i + 1) * 128),
                 });
             }
             fields = fields[0];
@@ -8916,7 +8924,8 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
             data: hexlify(fields[7]),
             accessList: handleAccessList(fields[8], "accessList"),
             maxFeePerBlobGas: handleUint(fields[9], "maxFeePerBlobGas"),
-            blobVersionedHashes: fields[10]
+            blobVersionedHashes: fields[10],
+            blobVersion,
         };
         if (blobs) {
             tx.blobs = blobs;
@@ -8956,14 +8965,15 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
             fields.push(toBeArray(sig.s));
             // We have blobs; return the network wrapped format
             if (blobs) {
+                const withBlob = [fields];
+                // Add blobVersion if it's explicitly set
+                if (tx.blobVersion != null && tx.blobVersion != 0) {
+                    withBlob.push(formatNumber(tx.blobVersion, "blobVersion"));
+                }
+                withBlob.push(blobs.map((b) => b.data), blobs.map((b) => b.commitment), blobs.flatMap((b) => Array.isArray(b.proof) ? b.proof : [b.proof]));
                 return concat([
                     "0x03",
-                    encodeRlp([
-                        fields,
-                        blobs.map((b) => b.data),
-                        blobs.map((b) => b.commitment),
-                        blobs.map((b) => b.proof),
-                    ])
+                    encodeRlp(withBlob),
                 ]);
             }
         }
@@ -9039,6 +9049,7 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
         #chainId;
         #sig;
         #accessList;
+        #blobVersion;
         #maxFeePerBlobGas;
         #blobVersionedHashes;
         #kzg;
@@ -9232,6 +9243,24 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
             this.#auths = (auths == null) ? null : auths.map((a) => authorizationify(a));
         }
         /**
+         * The blob version for Cancun transactions.
+         */
+        get blobVersion() {
+            const value = this.#blobVersion;
+            if (value == null && this.type === 3) {
+                return 0;
+            }
+            return value;
+        }
+        set blobVersion(value) {
+            if (value == null) {
+                this.#blobVersion = null;
+                return;
+            }
+            assertArgument(Number.isInteger(value) && value >= 0 && value <= 1, "blobVersion must be an integer between 0 and 1", "blobVersion", value);
+            this.#blobVersion = value;
+        }
+        /**
          *  The max fee per blob gas for Cancun transactions.
          */
         get maxFeePerBlobGas() {
@@ -9322,7 +9351,15 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
                         data = padded;
                     }
                     const commit = this.#kzg.blobToKzgCommitment(data);
-                    const proof = hexlify(this.#kzg.computeBlobKzgProof(data, commit));
+                    let proof;
+                    // Encode proof based on version
+                    if (this.#blobVersion === 1) {
+                        const [, _proof] = this.#kzg.computeCellsAndKzgProofs(data);
+                        proof = _proof.map((p) => hexlify(p));
+                    }
+                    else {
+                        proof = hexlify(this.#kzg.computeBlobKzgProof(data, commit));
+                    }
                     blobs.push({
                         data: hexlify(data),
                         commitment: hexlify(commit),
@@ -9335,7 +9372,9 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
                     blobs.push({
                         data: hexlify(blob.data),
                         commitment: commit,
-                        proof: hexlify(blob.proof)
+                        proof: Array.isArray(blob.proof)
+                            ? blob.proof.map((p) => hexlify(p))
+                            : hexlify(blob.proof),
                     });
                     versionedHashes.push(getVersionedHash(1, commit));
                 }
@@ -9368,6 +9407,7 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
             this.#chainId = BN_0$4;
             this.#sig = null;
             this.#accessList = null;
+            this.#blobVersion = null;
             this.#maxFeePerBlobGas = null;
             this.#blobVersionedHashes = null;
             this.#kzg = null;
@@ -9662,6 +9702,9 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
             // This will get overwritten by blobs, if present
             if (tx.blobVersionedHashes != null) {
                 result.blobVersionedHashes = tx.blobVersionedHashes;
+            }
+            if (tx.blobVersion != null) {
+                result.blobVersion = tx.blobVersion;
             }
             // Make sure we assign the kzg before assigning blobs, which
             // require the library in the event raw blob data is provided.
@@ -14288,6 +14331,9 @@ const __$G = (typeof globalThis !== 'undefined' ? globalThis: typeof window !== 
         }
         if ("blobVersionedHashes" in req && req.blobVersionedHashes) {
             result.blobVersionedHashes = req.blobVersionedHashes.slice();
+        }
+        if ("blobVersion" in req && req.blobVersion != null) {
+            result.blobVersion = req.blobVersion;
         }
         if ("kzg" in req) {
             result.kzg = req.kzg;

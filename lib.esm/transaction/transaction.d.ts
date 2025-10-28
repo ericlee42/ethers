@@ -65,6 +65,10 @@ export interface TransactionLike<A = string> {
      */
     accessList?: null | AccessListish;
     /**
+     * The blob version (see [[link-eip-7594]]).
+     */
+    blobVersion?: null | number;
+    /**
      *  The maximum fee per blob gas (see [[link-eip-4844]]).
      */
     maxFeePerBlobGas?: null | BigNumberish;
@@ -97,7 +101,7 @@ export interface TransactionLike<A = string> {
  */
 export interface Blob {
     data: string;
-    proof: string;
+    proof: string | string[];
     commitment: string;
 }
 /**
@@ -109,7 +113,7 @@ export interface Blob {
  */
 export type BlobLike = BytesLike | {
     data: BytesLike;
-    proof: BytesLike;
+    proof: BytesLike | BytesLike[];
     commitment: BytesLike;
 };
 /**
@@ -118,6 +122,7 @@ export type BlobLike = BytesLike | {
  */
 export interface KzgLibrary {
     blobToKzgCommitment: (blob: Uint8Array) => Uint8Array;
+    computeCellsAndKzgProofs(blob: Uint8Array): [Uint8Array[], Uint8Array[]];
     computeBlobKzgProof: (blob: Uint8Array, commitment: Uint8Array) => Uint8Array;
 }
 /**
@@ -230,6 +235,11 @@ export declare class Transaction implements TransactionLike<string> {
     set accessList(value: null | AccessListish);
     get authorizationList(): null | Array<Authorization>;
     set authorizationList(auths: null | Array<AuthorizationLike>);
+    /**
+     * The blob version for Cancun transactions.
+     */
+    get blobVersion(): null | number;
+    set blobVersion(value: null | number);
     /**
      *  The max fee per blob gas for Cancun transactions.
      */
